@@ -1,14 +1,38 @@
-import express from "express";
-import { timingSafeEqual } from "node:crypto";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { z } from "zod";
 
-const key = process.env.AGNES_API_KEY;
-const token = process.env.MCP_ACCESS_TOKEN;
+async function agnes(path, body) {
+  const maxAttempts = 6;
 
-if (!key || !token || token.length < 24) {
-  throw new Error("Set AGNES_API_KEY and MCP_ACCESS_TOKEN.");
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const response = await fetch(
+      "https://apihub.agnes-ai.com" + path,
+      {
+        method: body ? "POST" : "GET",
+        headers: {
+          Authorization: "Bearer " + key,
+          "Content-Type": "application/json"
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(90000)
+      }
+    );
+
+    if (response.ok) {
+      return response.json();
+    }
+
+    const errorText = await response.text();
+    const retryable = [408, 429, 500, 502, 503, 504, 520, 522, 524];
+
+    if (!retryable.includes(response.status) ||
+        attempt === maxAttempts - 1) {
+      throw new Error(
+        `Agnes API error ${response.status}: ${errorText}`
+      );
+    }
+
+    const wait = 2000 * Math.pow(2, attempt);
+    await new Promise(resolve => setTimeout(resolve, wait));
+  }
 }
 
 const app = express();
