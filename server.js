@@ -1,47 +1,15 @@
 
-async function agnes(path, body) {
-  const maxAttempts = 6;
+import express from "express";
+import { timingSafeEqual } from "node:crypto";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
 
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const response = await fetch(
-      "https://apihub.agnes-ai.com" + path,
-      {
-        method: body ? "POST" : "GET",
-        headers: {
-          Authorization: "Bearer " + key,
-          "Content-Type": "application/json"
-        },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(90000)
-      }
-    );
+const key = process.env.AGNES_API_KEY;
+const token = process.env.MCP_ACCESS_TOKEN;
 
-    if (response.ok) {
-      return response.json();
-    }
-
-    const errorText = await response.text();
-    const retryable = [408, 429, 500, 502, 503, 504, 520, 522, 524];
-
-    if (!retryable.includes(response.status) ||
-        attempt === maxAttempts - 1) {
-      throw new Error(
-        `Agnes API error ${response.status}: ${errorText}`
-      );
-    }
-
-    const wait = 2000 * Math.pow(2, attempt);
-    await new Promise(resolve => setTimeout(resolve, wait));
-  }
-}
-
-const app = express();
-app.use(express.json({ limit: "1mb" }));
-
-function authorized(header) {
-  const a = Buffer.from(header || "");
-  const b = Buffer.from("Bearer " + token);
-  return a.length === b.length && timingSafeEqual(a, b);
+if (!key || !token) {
+  throw new Error("Set AGNES_API_KEY and MCP_ACCESS_TOKEN.");
 }
 
 async function agnes(path, body) {
@@ -59,9 +27,23 @@ async function agnes(path, body) {
   );
 
   if (!response.ok) {
-    throw new Error("Agnes API error: " + response.status);
+    const errorText = await response.text();
+    throw new Error(
+      `Agnes API error ${response.status}: ${errorText}`
+    );
   }
+
   return response.json();
+}
+
+const app = express();
+app.use(express.json({ limit: "1mb" }));
+
+function authorized(header) {
+  const a = Buffer.from(header || "");
+  const b = Buffer.from("Bearer " + token);
+
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 function result(data) {
@@ -83,7 +65,10 @@ function createServer() {
   }, async ({ prompt, size, ratio }) => {
     return result(await agnes("/v1/images/generations", {
       model: "agnes-image-2.5-flash",
-      prompt, size, ratio, n: 1,
+      prompt,
+      size,
+      ratio,
+      n: 1,
       response_format: "url"
     }));
   });
@@ -96,8 +81,11 @@ function createServer() {
     return result(await agnes("/v1/videos", {
       model: "agnes-video-2.5-flash",
       mode: "text",
-      prompt, seconds, aspect_ratio,
-      size: "720P", n: 1
+      prompt,
+      seconds,
+      aspect_ratio,
+      size: "720P",
+      n: 1
     }));
   });
 
@@ -108,13 +96,16 @@ function createServer() {
       video_id,
       model_name: "agnes-video-2.5-flash"
     });
+
     return result(await agnes("/agnesapi?" + query));
   });
 
   return server;
 }
 
-app.get("/", (_, res) => res.send("Agnes MCP server"));
+app.get("/", (_, res) => {
+  res.send("Agnes MCP server");
+});
 
 app.post("/mcp", async (req, res) => {
   if (!authorized(req.get("authorization"))) {
@@ -122,6 +113,7 @@ app.post("/mcp", async (req, res) => {
   }
 
   const server = createServer();
+
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined
   });
@@ -134,8 +126,12 @@ app.post("/mcp", async (req, res) => {
   try {
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
-  } catch {
-    if (!res.headersSent) res.status(500).end();
+  } catch (error) {
+    console.error("MCP request error:", error);
+
+    if (!res.headersSent) {
+      res.status(500).end();
+    }
   }
 });
 
